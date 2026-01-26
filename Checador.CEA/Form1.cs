@@ -23,18 +23,68 @@ namespace Checador.CEA
         private List<DispositivoInfo> _misDispositivos = new List<DispositivoInfo>();
         private Dictionary<string, DispositivoCard> _mapaControles = new Dictionary<string, DispositivoCard>();
 
+        // --- VARIABLES PARA EL MENÚ ---
+        private MenuStrip menuPrincipal;
+        private ToolStripMenuItem menuMantenimiento;
+        private ToolStripMenuItem itemRelojes;
+
         public Form1()
         {
             InitializeComponent();
+
+            // 1. Primero configuramos el Menú (para que quede hasta arriba)
+            ConfigurarMenu();
+
+            // 2. Luego la UI normal
             ConfigurarUI();
         }
 
         // ==========================================
-        // 2. CONFIGURACIÓN UI
+        // NUEVO MÉTODO: CONFIGURACIÓN DEL MENÚ
+        // ==========================================
+        private void ConfigurarMenu()
+        {
+            // Inicializar componentes del menú
+            menuPrincipal = new MenuStrip();
+            menuMantenimiento = new ToolStripMenuItem("Mantenimiento");
+            itemRelojes = new ToolStripMenuItem("Relojes Checadores");
+
+            // Configurar icono o propiedades si quisieras (opcional)
+            // itemRelojes.ShortcutKeys = Keys.Control | Keys.R; // Ejemplo de atajo
+
+            // Evento Click del botón Relojes Checadores
+            itemRelojes.Click += ItemRelojes_Click;
+
+            // Armar la jerarquía
+            menuMantenimiento.DropDownItems.Add(itemRelojes); // Meter "Relojes" dentro de "Mantenimiento"
+            menuPrincipal.Items.Add(menuMantenimiento);       // Meter "Mantenimiento" en la barra principal
+
+            // Agregar al Formulario
+            this.MainMenuStrip = menuPrincipal;
+            this.Controls.Add(menuPrincipal);
+        }
+
+        // Evento temporal para probar que el menú funciona
+        private void ItemRelojes_Click(object sender, EventArgs e)
+        {
+            // Abrir el formulario de gestión de relojes
+            FrmRelojes frm = new FrmRelojes();
+            frm.StartPosition = FormStartPosition.CenterParent;
+            frm.ShowDialog(); 
+
+            ConfigurarUI();
+        }
+
+        // ==========================================
+        // 2. CONFIGURACIÓN UI (EXISTENTE)
         // ==========================================
         private void ConfigurarUI()
         {
             CargarDispositivosDesdeBD();
+
+            // Ajuste visual: Movemos un poco el panel hacia abajo si el menú lo tapa
+            // (Aunque el MenuStrip suele empujar todo automáticamente, esto es por seguridad)
+            if (flowPanelDispositivos.Top < 30) flowPanelDispositivos.Top = 30;
 
             flowPanelDispositivos.Controls.Clear();
             flowPanelDispositivos.AutoScroll = true;
@@ -53,6 +103,7 @@ namespace Checador.CEA
                 flowPanelDispositivos.Controls.Add(card);
             }
 
+            // Configuracion de combos (sin cambios)
             cmbEjercicio.DisplayMember = "Nombre";
             cmbEjercicio.ValueMember = "Id";
             cmbEjercicio.Items.Add(new OpcionCombo { Id = 2024, Nombre = "2024" });
@@ -76,6 +127,11 @@ namespace Checador.CEA
 
             _ = CargarPeriodos();
         }
+
+        // ... [EL RESTO DE TU CÓDIGO PERMANECE IGUAL: CargarDispositivosDesdeBD, ProcesarDatos, etc.] ...
+        // ... (Para no hacer el mensaje kilométrico, asumo que mantienes el resto de los métodos privados abajo igual) ...
+
+        // SOLO POR SI ACASO, TE PONGO LOS MÉTODOS CLAVE QUE SIGUEN IGUAL AQUI ABAJO PARA QUE NO SE PIERDAN AL COPIAR:
 
         private void CargarDispositivosDesdeBD()
         {
@@ -182,9 +238,6 @@ namespace Checador.CEA
             });
         }
 
-        // ==========================================
-        // 4. LÓGICA DE CONSULTA
-        // ==========================================
         private async void btnConsultar_Click_1(object sender, EventArgs e)
         {
             if (cmbPeriodos.SelectedItem == null) return;
@@ -219,7 +272,6 @@ namespace Checador.CEA
                 dtpInicio.Value = periodoObj.FincDes.AddDays(-2);
                 dtpFin.Value = periodoObj.FinciHas.AddDays(3).AddSeconds(-1);
 
-                // IMPORTANTE: Volvemos a la estructura que funcionaba
                 var requestDto = new AcsEventRequest
                 {
                     AcsEventCond = new AcsEventCond
@@ -227,9 +279,12 @@ namespace Checador.CEA
                         StartTime = strInicio,
                         EndTime = strFin,
                         MaxResults = 100,
-                        // El Minor se define en la clase DTO al final (valor 0 para intentar traer todo)
+                        Minor = 0 // TRAER TODO
                     }
                 };
+
+                // TRUCO PARA EVITAR BAD REQUEST CON HIKVISION Y JSON NULOS
+                var opcionesJson = new JsonSerializerOptions { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
 
                 foreach (var dispositivo in _misDispositivos)
                 {
@@ -256,15 +311,11 @@ namespace Checador.CEA
                             while (hayMasDatos)
                             {
                                 requestDto.AcsEventCond.SearchResultPosition = posicionActual;
-                                // Serialización ESTÁNDAR (sin trucos raros, esto evita el Bad Request)
+                                // Serialización ESTÁNDAR para compatibilidad
                                 string jsonBody = JsonSerializer.Serialize(requestDto);
 
                                 var resp = await client.PostAsync(apiUrl, new StringContent(jsonBody, Encoding.UTF8, "application/json"));
                                 if (!resp.IsSuccessStatusCode) throw new Exception($"HTTP {resp.StatusCode}");
-
-
-                                //aqui recibimos los datos que vienen del dispositivo
-                                var jsonTexto =  await resp.Content.ReadAsStringAsync();
 
                                 var data = await resp.Content.ReadFromJsonAsync<AcsEventResponse>();
 
@@ -283,7 +334,7 @@ namespace Checador.CEA
 
                             if (todosLosEventos.Count > 0)
                             {
-                                // CAMBIO: Pasamos el ID del dispositivo a la función procesar
+                                // AQUÍ APLICAMOS EL FILTRO DE CLIENTE (75 = Rostro, 38 = Huella)
                                 var procesados = ProcesarDatos(todosLosEventos, dispositivo.Nombre, dispositivo.IdBd);
                                 resultadosTotales.AddRange(procesados);
                                 totalDescargados = procesados.Count;
@@ -315,7 +366,7 @@ namespace Checador.CEA
                 }
                 else
                 {
-                    MessageBox.Show("No se obtuvieron registros.", "Aviso", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show("No se obtuvieron registros válidos (Rostro/Huella).", "Aviso", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
 
                 await VerificarHistorialEnBaseDeDatos();
@@ -324,10 +375,6 @@ namespace Checador.CEA
             finally { btnConsultar.Enabled = true; btnConsultar.Text = "Consultar"; }
         }
 
-        // ==========================================
-        // 5. BD Y PROCESAMIENTO
-        // ==========================================
-
         private void GuardarRegistrosEnBaseDeDatos(List<AsistenciaGridRow> filas, int anio, int periodo)
         {
             try
@@ -335,7 +382,6 @@ namespace Checador.CEA
                 using (var conn = new OracleConnection(ORACLE_CONN_STRING))
                 {
                     conn.Open();
-                    // CAMBIO: Se agrega ID_CHECADOR al insert
                     string sql = @"INSERT INTO NOM_DESCARGA_CHECADAS 
                                    (ANIO, PERIODO_NOMINA, EMP, PRIMER_REGISTRO, ULTIMO_REGISTRO, ID_CHECADOR) 
                                    VALUES (:Anio, :Periodo, :Emp, :Primer, :Ultimo, :IdChecador)";
@@ -348,18 +394,18 @@ namespace Checador.CEA
                         var pEmp = cmd.Parameters.Add("Emp", OracleDbType.Int32);
                         var pPrimer = cmd.Parameters.Add("Primer", OracleDbType.Date);
                         var pUltimo = cmd.Parameters.Add("Ultimo", OracleDbType.Date);
-                        // Parametro Nuevo
                         var pIdChecador = cmd.Parameters.Add("IdChecador", OracleDbType.Int32);
 
                         foreach (var row in filas)
                         {
                             pAnio.Value = anio; pPeriodo.Value = periodo;
                             if (int.TryParse(row.IdEmpleado, out int idEmp)) pEmp.Value = idEmp; else pEmp.Value = 0;
+
                             pPrimer.Value = DateTime.ParseExact($"{row.Fecha} {row.Entrada}", "yyyy-MM-dd HH:mm:ss", null);
+
                             if (row.Salida == "---") pUltimo.Value = DBNull.Value;
                             else pUltimo.Value = DateTime.ParseExact($"{row.Fecha} {row.Salida}", "yyyy-MM-dd HH:mm:ss", null);
 
-                            // Asignamos el valor
                             pIdChecador.Value = row.IdChecador;
 
                             cmd.ExecuteNonQuery();
@@ -448,37 +494,28 @@ namespace Checador.CEA
             });
         }
 
-        // CAMBIO: Recibe idChecador
         private List<AsistenciaGridRow> ProcesarDatos(List<EventInfo> datosCrudos, string origen, int idChecador)
         {
             // --- FILTRO DE LIMPIEZA ---
-            // 1. Filtramos por tipo: 75 (Rostro) o 38 (Huella)
-            // 2. Filtramos basura: El EmployeeNoString NO debe ser nulo, ni vacío, ni "0"
             var datosFiltrados = datosCrudos
                 .Where(e => (e.Minor == 75 || e.Minor == 38) &&
                             !string.IsNullOrEmpty(e.EmployeeNoString) &&
                             e.EmployeeNoString != "0")
                 .ToList();
 
-            // 2. Normalización (tu lógica original)
             var datosIntermedios = datosFiltrados.Select(info =>
             {
                 string idLimpio = info.EmployeeNoString;
-
-                // Intento de parseo seguro
                 if (int.TryParse(info.EmployeeNoString, out int parsedId))
                 {
-                    // Lógica para quitar el cero final si es muy largo
                     if (info.EmployeeNoString.EndsWith("0") && info.EmployeeNoString.Length > 4)
                         idLimpio = info.EmployeeNoString.Substring(0, info.EmployeeNoString.Length - 1);
                     else
                         idLimpio = parsedId.ToString();
                 }
-
                 return new { Id = idLimpio, Nombre = info.Name, FechaHora = DateTime.Parse(info.Time) };
             });
 
-            // 3. Agrupación por Empleado y Fecha
             return datosIntermedios.GroupBy(x => new { x.Id, x.FechaHora.Date })
                 .Select(g => new AsistenciaGridRow
                 {
@@ -560,7 +597,7 @@ namespace Checador.CEA
         [JsonPropertyName("finciHas")] public DateTime FinciHas { get; set; }
         public string Descripcion => $"Periodo {PerNom} ({FincDes:dd/MM} al {FinciHas:dd/MM})";
     }
-    // CAMBIO: Agregado IdChecador
+
     public class AsistenciaGridRow
     {
         public string IdEmpleado { get; set; }
@@ -579,23 +616,15 @@ namespace Checador.CEA
         [JsonPropertyName("totalMatches")] public int TotalMatches { get; set; }
         [JsonPropertyName("responseStatusStrg")] public string ResponseStatusString { get; set; }
     }
-
     public class EventInfo
     {
-        [JsonPropertyName("time")]
-        public string Time { get; set; }
+        [JsonPropertyName("time")] public string Time { get; set; }
+        [JsonPropertyName("name")] public string Name { get; set; }
+        [JsonPropertyName("employeeNoString")] public string EmployeeNoString { get; set; }
 
-        [JsonPropertyName("name")]
-        public string Name { get; set; }
-
-        [JsonPropertyName("employeeNoString")]
-        public string EmployeeNoString { get; set; }
-
-        // --- AGREGA ESTA PROPIEDAD QUE ES LA QUE FALTA ---
-        [JsonPropertyName("minor")]
-        public int Minor { get; set; }
+        // Esta es la propiedad clave para el filtro
+        [JsonPropertyName("minor")] public int Minor { get; set; }
     }
-
     public class AcsEventRequest { [JsonPropertyName("AcsEventCond")] public AcsEventCond AcsEventCond { get; set; } }
 
     public class AcsEventCond
@@ -605,9 +634,7 @@ namespace Checador.CEA
         [JsonPropertyName("maxResults")] public int MaxResults { get; set; } = 5000;
         [JsonPropertyName("major")] public int Major { get; set; } = 5;
 
-        // --- AQUÍ ESTÁ LA MAGIA PARA TRAER HUELLAS Y ROSTROS ---
-        // Al poner 0 (entero fijo, no nulo), muchos checadores entienden "Todo"
-        // y no rompemos la serialización.
+        // Poniendo 0 se pide TODO, pero la clase EventInfo debe tener la propiedad "Minor" para poder filtrar
         [JsonPropertyName("minor")] public int Minor { get; set; } = 0;
 
         [JsonPropertyName("startTime")] public string StartTime { get; set; }
